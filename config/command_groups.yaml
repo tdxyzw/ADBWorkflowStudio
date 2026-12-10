@@ -1,0 +1,209 @@
+groups:
+  - name: APK工具
+    commands:
+      - name: Pull APK
+        cmd: pm path {package}
+        # Full workflow version (uncomment to use variable passing + pull):
+        # steps:
+        #   - cmd: pm path {package}
+        #   - extract:
+        #       - regex: "package:(.*)"
+        #         save_as: apk_path
+        #   - cmd: adb pull {apk_path} {local_path}
+        #     shell: false
+
+      - name: Disable App
+        cmd: pm disable-user {package}
+
+      - name: Clear Data
+        cmd: pm clear {package}
+
+      - name: Uninstall App
+        cmd: pm uninstall {package}
+
+      - name: Install APK
+        cmd: adb install -r {local_file}
+
+      - name: List Packages
+        cmd: pm list packages
+
+  - name: 系统工具
+    commands:
+      - name: Remount
+        cmd: adb remount
+        shell: false
+
+      - name: Remount 自动重启
+        workflow_name: 示例2 Remount自动重启
+
+      - name: Reboot
+        cmd: adb reboot
+        shell: false
+        # 弹窗确认：执行前会询问“是否继续执行下一条命令？”
+        # 可以是 true（使用默认提示）或自定义提示字符串。
+        confirm: 即将重启设备，是否继续执行？
+
+
+      - name: Reboot Recovery
+        cmd: adb reboot recovery
+        shell: false
+
+      - name: Root
+        cmd: adb root
+        shell: false
+
+      - name: Get Properties
+        cmd: getprop
+
+      - name: Device Model
+        cmd: getprop ro.product.model
+
+  - name: 文件工具
+    commands:
+      - name: Push File
+        cmd: adb push {local_file} {remote_path}
+
+      - name: Pull File
+        cmd: adb pull {remote_path} {local_path}
+
+      - name: Push 成功校验
+        workflow_name: 示例3 Push成功校验
+
+      - name: Push 前自动备份
+        workflow_name: 示例4 Push前自动备份
+
+      - name: List Root Dir
+        cmd: ls -l /
+
+  - name: 主机工具
+    description: 在 Windows 主机本机执行命令（不在手机上执行）
+    commands:
+      # `host: <命令字符串>` 表示在主机执行；支持 {参数} 占位符。
+      - name: 删除主机文件
+        host: del /q "{local_file}"
+        params:
+          - local_file
+
+      - name: 查看主机目录
+        host: dir "{local_path}"
+        params:
+          - local_path
+
+      - name: 创建主机目录
+        host: mkdir "{local_path}"
+        params:
+          - local_path
+
+      - name: Push后删除源文件
+        # 完整工作流：先推送到设备，成功后删除主机源文件
+        workflow_name: 示例5 Push后删除主机文件
+
+  - name: 测试工具
+    commands:
+      - name: Monkey Test
+        cmd: monkey -p {package} -v 500
+
+      - name: Dumpsys Activity
+        cmd: dumpsys activity activities
+
+      - name: Logcat 100 lines
+        cmd: logcat -d -t 100
+
+      - name: Battery Info
+        cmd: dumpsys battery
+
+      - name: Screenshot
+        cmd: adb shell screencap -p /sdcard/screen.png && adb pull /sdcard/screen.png {local_path}
+
+workflows:
+  - name: 示例1 PullAPK
+    steps:
+      - name: Step1 查询 APK 路径
+        cmd: pm path {package}
+      - name: Step2 提取路径
+        extract:
+          - regex: "package:(.*)"
+            save_as: apk_path
+            required: true
+      - name: Step3 拉取 APK
+        cmd: adb pull {apk_path} {local_path}
+        shell: false
+
+  - name: 示例2 Remount自动重启
+    steps:
+      - name: 执行 remount
+        cmd: adb remount
+        shell: false
+        continue_on_error: true
+        extract:
+          - regex: "(reboot required)"
+            save_as: need_reboot
+      - name: 检测需要重启
+        if:
+          var_equals:
+            need_reboot: reboot required
+        then:
+          - name: 重启设备
+            cmd: adb reboot
+            shell: false
+          - name: 等待设备恢复
+            wait_device: true
+          - name: 再次 remount
+            cmd: adb remount
+            shell: false
+        else:
+          - name: 无需重启
+            cmd: echo remount already done
+
+  - name: 示例3 Push成功校验
+    steps:
+      - name: Push 前时间戳
+        cmd: ls -l {remote_path}
+        set_from_output:
+          ts_old: "(\\S+\\s+\\S+\\s+(\\S+\\s+\\S+))"
+      - name: 执行 Push
+        cmd: adb push {local_file} {remote_path}
+        shell: false
+      - name: Push 后时间戳
+        cmd: ls -l {remote_path}
+        set_from_output:
+          ts_new: "(\\S+\\s+\\S+\\s+(\\S+\\s+\\S+))"
+      - name: 校验结果
+        compare:
+          left: "{ts_new}"
+          op: "!="
+          right: "{ts_old}"
+          success: "Push成功（文件时间戳已更新）"
+          fail: "Push可能失败（时间戳未变化）"
+
+  - name: 示例4 Push前自动备份
+    steps:
+      - name: 检查备份是否存在
+        cmd: ls -l {remote_path}_bak
+        continue_on_error: true
+        extract:
+          - regex: "No such file|not found"
+            save_as: no_backup
+      - name: 不存在则备份
+        if:
+          var_exists: no_backup
+        then:
+          - name: 创建备份
+            cmd: cp {remote_path} {remote_path}_bak
+        else:
+          - name: 备份已存在，跳过
+            cmd: echo backup exists
+      - name: 执行 Push
+        cmd: adb push {local_file} {remote_path}
+        shell: false
+
+  - name: 示例5 Push后删除主机文件
+    description: 推送成功后删除 Windows 主机上的源文件
+    steps:
+      - name: Step1 推送到设备
+        cmd: adb push {local_file} {remote_path}
+        shell: false
+      - name: Step2 删除主机源文件（仅在 Push 成功后执行）
+        host: del /q "{local_file}"
+        # 执行这条前弹窗确认是否继续（配置驱动，无需改代码）
+        confirm: Push 已完成，是否继续删除主机源文件 {local_file}？
